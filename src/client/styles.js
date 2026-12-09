@@ -316,8 +316,10 @@ export const CSS = `
 .dsha2ui-imgcmp .after img{height:100%}
 .dsha2ui-imgcmp-bar{position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.4);cursor:ew-resize}
 .dsha2ui-imgcmp-bar:before{content:"⇔";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#fff;color:#333;border-radius:999px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;font-size:13px}
-#dsha2ui-todo{position:fixed;right:0;top:0;bottom:0;z-index:900;display:flex;align-items:center;pointer-events:none;font-family:inherit}
+#dsha2ui-todo{position:fixed;right:0;top:var(--dsh-windows-titlebar-height,0px);bottom:0;z-index:900;display:flex;align-items:center;pointer-events:none;font-family:inherit}
 #dsha2ui-todo>*{pointer-events:auto}
+#dsha2ui-todo button{-webkit-app-region:no-drag}
+#dsha2ui-todo button:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,Highlight);outline-offset:2px}
 .dsha2ui-todo-handle{position:relative;appearance:none;width:34px;height:34px;margin-right:10px;border:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.3));border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-secondary,#555);box-shadow:0 2px 10px rgba(0,0,0,.1)}
 .dsha2ui-todo-handle:hover{color:var(--dsw-alias-primary,#1668dc);border-color:var(--dsw-alias-primary,#1668dc)}
 .dsha2ui-todo-handle[data-state=pending]{color:var(--dsw-alias-primary,#1668dc);border-color:var(--dsw-alias-primary,#1668dc)}
@@ -326,11 +328,13 @@ export const CSS = `
 @media (prefers-reduced-motion: reduce){.dsha2ui-todo-handle[data-state=pending]::before{animation:none}}
 .dsha2ui-todo-count{position:absolute;top:-7px;right:-7px;font-size:10px;font-weight:700;min-width:17px;height:17px;padding:0 3px;border-radius:99px;display:flex;align-items:center;justify-content:center;background:rgba(60,134,24,.9);color:#fff;font-variant-numeric:tabular-nums;border:2px solid var(--dsw-alias-bg-base,#fff)}
 .dsha2ui-todo-handle[data-state=pending] .dsha2ui-todo-count{background:var(--dsw-alias-primary,#1668dc)}
-.dsha2ui-todo-drawer{width:384px;height:100%;background:var(--dsw-alias-bg-base,#fff);border-left:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.22));box-shadow:-10px 0 32px rgba(0,0,0,.14);display:flex;flex-direction:column;animation:dsha2ui-slidein .18s ease}
+.dsha2ui-todo-drawer{box-sizing:border-box;width:min(384px,100vw);height:100%;background:var(--dsw-alias-bg-base,#fff);border-left:1px solid var(--dsw-alias-border-l1,rgba(128,128,128,.22));box-shadow:-10px 0 32px rgba(0,0,0,.14);display:flex;flex-direction:column}
+.dsha2ui-todo-drawer[data-opening]{animation:dsha2ui-slidein .18s ease}
 @keyframes dsha2ui-slidein{from{transform:translateX(40px);opacity:.4}to{transform:translateX(0);opacity:1}}
+@media (prefers-reduced-motion: reduce){.dsha2ui-todo-drawer[data-opening]{animation:none}}
 .dsha2ui-todo-head{display:flex;align-items:center;padding:14px 14px 8px;font-weight:700;font-size:14px;color:var(--dsw-alias-label-primary,#333)}
 .dsha2ui-todo-headtitle{flex:1}
-.dsha2ui-todo-close{appearance:none;border:none;background:transparent;cursor:pointer;font-size:13px;color:var(--dsw-alias-label-secondary,#666);padding:4px 6px;border-radius:6px}
+.dsha2ui-todo-close{appearance:none;flex:none;display:grid;place-items:center;width:32px;height:32px;padding:0;border:none;background:transparent;cursor:pointer;font-size:16px;color:var(--dsw-alias-label-primary,CanvasText);border-radius:var(--dsw-radius-sm,8px)}
 .dsha2ui-todo-close:hover{background:var(--dsw-alias-bg-l2,rgba(128,128,128,.1))}
 .dsha2ui-todo-tabs{display:flex;gap:2px;padding:0 12px 8px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.14))}
 .dsha2ui-todo-tab{appearance:none;border:none;background:transparent;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-tertiary,#8a8a8a);padding:6px 10px;border-radius:8px;display:flex;align-items:center;gap:6px;font-family:inherit}

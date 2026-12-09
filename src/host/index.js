@@ -84,7 +84,7 @@ Any text prop (Text, option labels/descriptions, Table cells, Steps, Flashcard, 
 Button click sends a plain-language user message: button label + chosen values ("提交答案：B、C"; multi-line for forms); MultipleChoice arrives as option LABELS. action.event.context optional (touched fields auto-included); entries may be literals or {"path": "/x", "label": "名"}. Locking (submitMode "once", default): cards WITH inputs lock after submit and stay recorded; input-less cards' buttons are query buttons, always clickable; per-Button submit: true|false overrides; "multi" never locks. A plain typed reply also counts as the answer. Uploads/signatures arrive attached to the submission. 重新填写 unlocks a locked card; corrections arrive prefixed （修正）.
 
 ## Updating a rendered card
-a2ui_render returns a surfaceId. Call a2ui_update {surfaceId, components?, dataModel?} to change that card IN PLACE — replace/add components by id, overwrite dataModel keys. Use for long-task progress, corrections, appended results — never render a duplicate card. Cards stream progressively; don't shrink them.
+a2ui_render returns a surfaceId. Call a2ui_update {surfaceId, components?, dataModel?} to patch a card in place. Replace/add components by id and overwrite dataModel keys. Progress and display-only updates preserve the submitted state. To reuse a card for the next answer, replace the answer field or explicitly reset its bound value to blank, and include only the new step's editable controls. Use a fresh a2ui_render when the previous step should remain visible.
 
 ## Example (quiz)
 components=[{"id":"root","component":"Column","children":["q","opts","btn"]},{"id":"q","component":"Text","variant":"h3","text":"…题目…"},{"id":"opts","component":"MultipleChoice","bind":"answer","maxAllowedSelections":1,"options":[{"label":"A…","value":"A"},{"label":"B…","value":"B"}]},{"id":"btn","component":"Button","label":"提交答案","variant":"primary","action":{"event":{"name":"submit"}}}]
@@ -180,7 +180,7 @@ export function apply(ctx) {
 
 	ctx.tools.register(defineTool({
 		name: "a2ui_update",
-		description: "Update a rendered card IN PLACE by its surfaceId (from a2ui_render): components replace/add by id, dataModel overwrites keys. For progress, corrections, appended results — never render a duplicate card.",
+		description: "Update a card by surfaceId. Display-only patches preserve the submit lock. For a new answer, replace the active field or reset its value to blank. Use a fresh card to keep the previous step visible.",
 		parameters: {
 			surfaceId: { type: "string", required: true, description: "The surfaceId returned by the a2ui_render call to update." },
 			components: {

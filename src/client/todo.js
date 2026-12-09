@@ -9,6 +9,55 @@
 const INPUT_FIELDS = new Set([
 	"MultipleChoice", "TextField", "Select", "Rate", "Calendar", "Upload", "RankList", "EditableTable"
 ]);
+const INPUT_COMPONENTS = new Set([...INPUT_FIELDS, "CheckBox", "Slider", "Signature", "Wizard"]);
+
+export function describeForm(components, nodes = new Map(), step = null) {
+	for (const node of components ?? []) {
+		if (typeof node?.id === "string") nodes.set(node.id, node);
+	}
+	const reachable = [];
+	const visited = new Set();
+	const pending = ["root"];
+	while (pending.length > 0) {
+		const id = pending.pop();
+		const node = nodes.get(id);
+		if (node === undefined || visited.has(id)) continue;
+		visited.add(id);
+		reachable.push(node);
+		if (Array.isArray(node.children)) {
+			for (let index = node.children.length - 1; index >= 0; index--) pending.push(node.children[index]);
+		} else if (typeof node.child === "string") {
+			pending.push(node.child);
+		}
+	}
+	return { nodes, components: reachable, inputs: reachable.filter((node) => INPUT_COMPONENTS.has(node.component)), step };
+}
+
+function answerShape(node) {
+	const choices = Array.isArray(node.options) ? node.options.map((option) => [option?.label, option?.value]) : node.options;
+	return JSON.stringify([node.component, node.bind, node.label, node.placeholder, node.kind, choices, node.items, node.steps, node.columns]);
+}
+
+function resetsAnswer(dataModel, bind) {
+	if (typeof bind !== "string" || bind === "") return false;
+	let value = dataModel;
+	for (const key of bind.replace(/^\//, "").split("/")) {
+		if (value == null || !Object.hasOwn(value, key)) return false;
+		value = value[key];
+	}
+	return value === "" || value === null || (Array.isArray(value) && value.length === 0);
+}
+
+// Presentation updates keep the submitted step locked. New editable questions get a new step id.
+export function updateForm(form, update) {
+	const next = Array.isArray(update.components) && update.components.length > 0
+		? describeForm(update.components, new Map(form.nodes), form.step)
+		: form;
+	const previous = new Map(form.inputs.filter((node) => node.disabled !== true).map((node) => [node.id, answerShape(node)]));
+	const asksForAnswer = next.inputs.some((node) => node.disabled !== true &&
+		(previous.get(node.id) !== answerShape(node) || resetsAnswer(update.dataModel, node.bind)));
+	return asksForAnswer ? { ...next, step: update.id } : next;
+}
 
 /** Extract the countable answer fields of a card: [{path, kind}]. */
 export function computeFields(components) {
@@ -30,12 +79,6 @@ export function fieldFilled(value, kind) {
 	return value !== undefined && value !== null && String(value) !== "";
 }
 
-/**
- * Reconstruct submitted-state from transcript events: render calls carry a
- * callId and their button labels; a later user message whose first line is
- * one of those labels claims the earliest unclaimed matching card.
- * @returns Map(callId -> {text, at})
- */
 /** Call ids whose tool execution ERRORED (host validation rejects) — they
  * rendered nothing and must not claim submissions or appear in timelines. */
 function failedCallIds(events) {
@@ -44,48 +87,65 @@ function failedCallIds(events) {
 		if (event?.type !== "tool/result") continue;
 		// flat shape (tests/other versions)
 		if (event.data?.isError === true && typeof event.data.callId === "string") failed.add(event.data.callId);
-		// dsh transcript shape: data.message.content[].{type:"tool-result", toolCallId, isError}
-		for (const part of Array.isArray(event.data?.message?.content) ? event.data.message.content : []) {
+		const message = event.data?.message;
+		if (message?.isError === true && typeof message.toolCallId === "string") failed.add(message.toolCallId);
+		for (const part of Array.isArray(message?.content) ? message.content : []) {
 			if (part?.type === "tool-result" && part.isError === true && typeof part.toolCallId === "string") failed.add(part.toolCallId);
 		}
 	}
 	return failed;
 }
 
-export function matchTranscript(events) {
-	const cards = []; // {callId, labels, claimed}
+function submitLabels(form) {
+	const labels = new Set(["提交"]);
+	for (const node of form.components) {
+		if (node.component === "Button" && typeof node.label === "string" && node.label !== "") labels.add(node.label);
+		if (node.component === "Wizard" && typeof node.submitLabel === "string" && node.submitLabel !== "") labels.add(node.submitLabel);
+	}
+	return labels;
+}
+
+// Match each answer to the active form step at that point in the transcript.
+function scanSubmissions(events, failed) {
+	const cards = new Map();
 	const submitted = new Map();
-	const failed = failedCallIds(events);
+	const submissionMessages = new Set();
 	for (const event of Array.isArray(events) ? events : []) {
 		if (event === null || typeof event !== "object") continue;
-		if (event.type === "tool/call" && event.data?.name === "a2ui_render" && typeof event.data.callId === "string" && !failed.has(event.data.callId)) {
-			let args = null;
-			try { args = JSON.parse(event.data.arguments); } catch { continue; }
-			const components = Array.isArray(args?.components) ? args.components : [];
-			if (computeFields(components).length === 0) continue; // browse cards have no submission to track
-			const labels = new Set(["提交"]);
-			for (const node of components) {
-				if (node === null || typeof node !== "object") continue;
-				if (node.component === "Button" && typeof node.label === "string" && node.label !== "") labels.add(node.label);
-				if (node.component === "Wizard" && typeof node.submitLabel === "string" && node.submitLabel !== "") labels.add(node.submitLabel);
+		if (event.type === "tool/call") {
+			const { name, callId, arguments: raw } = event.data ?? {};
+			if ((name !== "a2ui_render" && name !== "a2ui_update") || typeof callId !== "string" || failed.has(callId)) continue;
+			let args;
+			try { args = JSON.parse(raw); } catch { continue; }
+			if (name === "a2ui_render" && Array.isArray(args?.components)) {
+				const form = describeForm(args.components);
+				cards.set(callId, { callId, form, labels: submitLabels(form) });
+			} else if (name === "a2ui_update" && cards.has(args?.surfaceId)) {
+				const card = cards.get(args.surfaceId);
+				const next = updateForm(card.form, { ...args, id: callId });
+				if (next.step !== card.form.step) submitted.delete(card.callId);
+				card.form = next;
+				card.labels = submitLabels(next);
 			}
-			cards.push({ callId: event.data.callId, labels, claimed: false });
 		} else if (event.type === "user/message" && event.data?.source?.kind === "user") {
 			const part = Array.isArray(event.data.content) ? event.data.content.find((p) => p?.type === "text") : null;
 			if (part === null || part === undefined || typeof part.text !== "string") continue;
-			const firstLine = part.text.replace(/^（修正）/, "").split("\n")[0];
-			const hit = cards.find((card) => !card.claimed && [...card.labels].some((label) => firstLine === label || firstLine.startsWith(`${label}：`)));
+			const text = part.text.replace(/^（修正）/, "");
+			const firstLine = text.split("\n")[0];
+			const matches = [...cards.values()].filter((card) => card.form.inputs.length > 0 &&
+				[...card.labels].some((label) => firstLine === label || firstLine.startsWith(`${label}：`)));
+			const hit = matches.find((card) => !submitted.has(card.callId)) ?? matches[0];
 			if (hit !== undefined) {
-				hit.claimed = true;
-				submitted.set(hit.callId, { text: part.text.replace(/^（修正）/, ""), at: typeof event.time === "number" ? event.time : undefined });
-			} else {
-				// A correction re-submission targets an already-claimed card.
-				const again = cards.find((card) => card.claimed && [...card.labels].some((label) => firstLine === label || firstLine.startsWith(`${label}：`)));
-				if (again !== undefined) submitted.set(again.callId, { text: part.text.replace(/^（修正）/, ""), at: typeof event.time === "number" ? event.time : undefined });
+				submitted.set(hit.callId, { text, at: typeof event.time === "number" ? event.time : undefined, step: hit.form.step });
+				submissionMessages.add(event);
 			}
 		}
 	}
-	return submitted;
+	return { submitted, submissionMessages };
+}
+
+export function matchTranscript(events) {
+	return scanSubmissions(events, failedCallIds(events)).submitted;
 }
 
 /**
@@ -94,9 +154,8 @@ export function matchTranscript(events) {
  * model rendered in response (until the next user message).
  */
 export function buildTimeline(events) {
-	const submitted = matchTranscript(events);
-	const claimedTexts = new Set([...submitted.values()].map((entry) => entry.text));
 	const failed = failedCallIds(events);
+	const { submitted, submissionMessages } = scanSubmissions(events, failed);
 	const timeline = [];
 	let current = null;
 	for (const event of Array.isArray(events) ? events : []) {
@@ -104,16 +163,15 @@ export function buildTimeline(events) {
 		if (event.type === "user/message" && event.data?.source?.kind === "user") {
 			const part = Array.isArray(event.data.content) ? event.data.content.find((p) => p?.type === "text") : null;
 			const text = typeof part?.text === "string" ? part.text : "";
-			const plain = text.replace(/^（修正）/, "");
 			if (text === "" || text.startsWith("<system-reminder>") || text.startsWith("Current runtime context")) continue;
-			if (claimedTexts.has(plain)) continue; // card submissions are outcomes, not questions
+			if (submissionMessages.has(event)) continue;
 			current = { text, time: typeof event.time === "number" ? event.time : undefined, forms: [] };
 			timeline.push(current);
 		} else if (event.type === "tool/call" && event.data?.name === "a2ui_render" && typeof event.data.callId === "string" && !failed.has(event.data.callId)) {
 			try {
 				const args = JSON.parse(event.data.arguments);
-				if (computeFields(Array.isArray(args?.components) ? args.components : []).length === 0) continue;
-				current?.forms.push({ callId: event.data.callId, title: typeof args.title === "string" && args.title !== "" ? args.title : "" });
+				if (current === null || !Array.isArray(args?.components) || describeForm(args.components).inputs.length === 0) continue;
+				current.forms.push({ callId: event.data.callId, title: typeof args.title === "string" ? args.title : "" });
 			} catch { /* streaming残片 */ }
 		}
 	}
@@ -177,7 +235,7 @@ function setSkipped(sessionId, callId, next) {
 // ---------------------------------------------------------------------------
 // Registry + floating panel (vanilla DOM: one fixed element per page).
 
-const cards = new Map(); // callId -> {sessionId, title, kind, fields, mirror, getNode, status, order}
+const cards = new Map(); // callId -> {sessionId, title, kind, fields, mirror, getNode, order}
 let liveTimer = null; // refreshes the transcript while the drawer is open
 let orderCounter = 0;
 let panel = null;
@@ -204,13 +262,6 @@ export function registerTodoCard(entry) {
 		if (cards.get(entry.callId) === record) cards.delete(entry.callId);
 		queueRender();
 	};
-}
-
-export function updateTodoStatus(callId, status) {
-	const record = cards.get(callId);
-	if (record === undefined) return;
-	record.status = status;
-	queueRender();
 }
 
 export function pingTodo() {
@@ -301,11 +352,15 @@ async function locateText(text) {
 
 const COLLAPSED_KEY = "dsh-a2ui:todo-collapsed";
 const TAB_KEY = "dsh-a2ui:todo-tab";
+let drawerOpen;
+let drawerTab;
+let focusAfterToggle = false;
 
 /** Resolve a row's display state: done > skipped > partial > empty > browse. */
 function rowState(record) {
 	if (record.kind !== "form") return { key: "browse" };
-	if (record.status?.kind === "done") return { key: "done", at: record.status.at };
+	const state = record.mirror.sendSnapshot();
+	if (state.kind === "sent") return { key: "done", at: state.at };
 	if (isSkipped(record.sessionId, record.callId)) return { key: "skipped" };
 	const { filled, total } = progressOf(record);
 	return { key: filled > 0 ? "partial" : "empty", filled, total };
@@ -334,6 +389,8 @@ function renderPanel() {
 	if (sessions.length === 0 || forms.length === 0) {
 		panel?.remove();
 		panel = null;
+		clearInterval(liveTimer);
+		liveTimer = null;
 		return;
 	}
 	if (panel === null) {
@@ -342,12 +399,16 @@ function renderPanel() {
 		document.body.appendChild(panel);
 	}
 	const pending = forms.filter((record) => ["empty", "partial"].includes(rowState(record).key));
-	let open = false;
-	let tab = "pending";
-	try {
-		open = sessionStorage.getItem(COLLAPSED_KEY) === "open";
-		tab = sessionStorage.getItem(TAB_KEY) === "all" ? "all" : "pending";
-	} catch { /* defaults */ }
+	if (drawerOpen === undefined) {
+		drawerOpen = false;
+		drawerTab = "pending";
+		try {
+			drawerOpen = sessionStorage.getItem(COLLAPSED_KEY) === "open";
+			drawerTab = sessionStorage.getItem(TAB_KEY) === "all" ? "all" : "pending";
+		} catch { /* defaults */ }
+	}
+	const open = drawerOpen;
+	const tab = drawerTab;
 	const refreshAll = () => {
 		for (const sid of sessions) {
 			scans.delete(sid);
@@ -356,15 +417,23 @@ function renderPanel() {
 		}
 	};
 	const setOpen = (next) => {
+		drawerOpen = next;
+		focusAfterToggle = true;
 		try { sessionStorage.setItem(COLLAPSED_KEY, next ? "open" : "closed"); } catch { /* ignore */ }
 		if (next) refreshAll(); // refetch so 全部 sees the latest messages
 		queueRender();
 	};
 	const setTab = (next) => {
+		drawerTab = next;
 		try { sessionStorage.setItem(TAB_KEY, next); } catch { /* ignore */ }
 		queueRender();
 	};
 
+	const focus = focusAfterToggle || panel.contains(document.activeElement);
+	focusAfterToggle = false;
+	const wasOpen = panel.dataset.open === "1";
+	const focusedTab = document.activeElement?.dataset.todoTab;
+	const scrollTop = panel.querySelector(".dsha2ui-todo-list")?.scrollTop ?? 0;
 	panel.textContent = "";
 	panel.dataset.open = open ? "1" : "0";
 
@@ -392,6 +461,7 @@ function renderPanel() {
 		handle.className = "dsha2ui-todo-handle";
 		handle.dataset.state = pending.length > 0 ? "pending" : "done";
 		handle.title = `${tRef("todo.title")}${pending.length > 0 ? ` · ${pending.length} ${tRef("todo.tab.pending")}` : ""}`;
+		handle.setAttribute("aria-label", handle.title);
 		handle.innerHTML = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M15 4.5v15"/><path d="M7.5 9.5h4M7.5 13h2.5"/></svg>';
 		const count = document.createElement("span");
 		count.className = "dsha2ui-todo-count";
@@ -399,19 +469,31 @@ function renderPanel() {
 		handle.appendChild(count);
 		handle.onclick = () => setOpen(true);
 		panel.appendChild(handle);
+		if (focus) handle.focus({ preventScroll: true });
 		return;
 	}
 
 	const drawer = document.createElement("div");
 	drawer.className = "dsha2ui-todo-drawer";
+	if (!wasOpen) drawer.dataset.opening = "";
+	drawer.setAttribute("role", "region");
+	drawer.setAttribute("aria-labelledby", "dsha2ui-todo-title");
+	drawer.onkeydown = (event) => {
+		if (event.key !== "Escape" || event.defaultPrevented) return;
+		event.preventDefault();
+		event.stopPropagation();
+		setOpen(false);
+	};
 	const head = document.createElement("div");
 	head.className = "dsha2ui-todo-head";
 	const headTitle = document.createElement("span");
+	headTitle.id = "dsha2ui-todo-title";
 	headTitle.className = "dsha2ui-todo-headtitle";
 	headTitle.textContent = tRef("todo.title");
 	const close = document.createElement("button");
 	close.type = "button";
 	close.className = "dsha2ui-todo-close";
+	close.setAttribute("aria-label", tRef("todo.close"));
 	close.textContent = "✕";
 	close.onclick = () => setOpen(false);
 	head.append(headTitle, close);
@@ -443,6 +525,7 @@ function renderPanel() {
 		const button = document.createElement("button");
 		button.type = "button";
 		button.className = "dsha2ui-todo-tab";
+		button.dataset.todoTab = key;
 		button.dataset.active = tab === key ? "1" : "0";
 		button.textContent = text;
 		const chip = document.createElement("span");
@@ -670,4 +753,9 @@ function renderPanel() {
 	}
 	drawer.appendChild(box);
 	panel.appendChild(drawer);
+	box.scrollTop = scrollTop;
+	if (focus) {
+		const next = [...tabs.children].find((button) => button.dataset.todoTab === focusedTab) ?? close;
+		next.focus({ preventScroll: true });
+	}
 }

@@ -6,7 +6,7 @@ import { CATALOG, CardMirrorContext } from "./components.jsx";
 import { VIZ_CATALOG } from "./components-viz.jsx";
 import { Markdown } from "./markdown.jsx";
 import { rich } from "./richtext.jsx";
-import { computeFields, scanSession, invalidateScan, registerTodoCard, updateTodoStatus, pingTodo } from "./todo.js";
+import { computeFields, describeForm, updateForm, scanSession, invalidateScan, registerTodoCard, pingTodo } from "./todo.js";
 
 const FULL_CATALOG = { ...CATALOG, ...VIZ_CATALOG, Markdown };
 
@@ -59,7 +59,6 @@ function createMirror() {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
-		busySnapshot: () => busy,
 		setBusy(next) {
 			busy = next;
 			notify();
@@ -299,24 +298,16 @@ function buildSubmissionText(buttonLabel, context, mirror) {
 /** Live surface registry: update calls route to mounted cards by callId. */
 const SURFACES = new Map();
 
-function updateCommands(surfaceId, update) {
-	const cmds = [];
-	if (Array.isArray(update.components) && update.components.length > 0) {
-		cmds.push({ version: "v0.9", updateComponents: { surfaceId, components: update.components } });
-	}
-	if (update.dataModel !== null && typeof update.dataModel === "object") {
-		for (const [key, value] of Object.entries(update.dataModel)) {
-			cmds.push({ version: "v0.9", updateDataModel: { surfaceId, path: `/${key}`, value } });
-		}
-	}
-	return cmds;
+function updatedData(updates) {
+	return Object.fromEntries(updates.flatMap(({ dataModel }) =>
+		dataModel !== null && typeof dataModel === "object" ? Object.entries(dataModel) : []));
 }
 
 function readUpdates(key) {
 	try {
 		const raw = localStorage.getItem(key);
 		const list = raw === null ? [] : JSON.parse(raw);
-		return Array.isArray(list) ? list : [];
+		return Array.isArray(list) ? list.filter((entry) => typeof entry?.id === "string") : [];
 	} catch { return []; }
 }
 
@@ -324,25 +315,24 @@ function readUpdates(key) {
 export function A2uiUpdateView({ callId, block, sessionId, t, quiet = false }) {
 	const settled = "kind" in block;
 	const argsRaw = (settled ? block.call?.argsRaw : block.argsRaw) ?? "";
-	const appliedRef = useRef(false);
-	let update = null;
-	try { update = JSON.parse(argsRaw); } catch { /* streaming */ }
+	const update = useMemo(() => {
+		try { return JSON.parse(argsRaw); } catch { return null; }
+	}, [argsRaw]);
 	useEffect(() => {
-		if (!settled || block.isError === true || update === null || typeof update.surfaceId !== "string" || appliedRef.current) return;
-		appliedRef.current = true;
+		if (!settled || block.isError === true || typeof update?.surfaceId !== "string") return;
 		const storeKey = `dsh-a2ui:updates:${sessionId}:${update.surfaceId}`;
-		// Dedupe by this update's own callId: a remounted update view must not
-		// append the same record again (the target already replayed it).
 		const list = readUpdates(storeKey);
-		if (list.some((entry) => entry !== null && typeof entry === "object" && entry.id === callId)) return;
-		try {
-			list.push({ id: callId, at: Date.now(), components: update.components, dataModel: update.dataModel });
-			localStorage.setItem(storeKey, JSON.stringify(list));
-			pruneStorage();
-		} catch { /* storage unavailable */ }
-		SURFACES.get(JSON.stringify([sessionId, update.surfaceId]))?.(update);
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [settled, block.isError, update !== null]);
+		let entry = list.find((item) => item.id === callId);
+		if (entry === undefined) {
+			entry = { id: callId, at: Date.now(), components: update.components, dataModel: update.dataModel };
+			try {
+				localStorage.setItem(storeKey, JSON.stringify([...list, entry]));
+				pruneStorage();
+			} catch { /* storage unavailable */ }
+			invalidateScan(sessionId);
+		}
+		SURFACES.get(JSON.stringify([sessionId, update.surfaceId]))?.(entry);
+	}, [settled, block.isError, callId, sessionId, update]);
 	if (quiet) return null;
 	if (update === null) return <div className="dsha2ui-skeleton"><span className="dsha2ui-pulse">↺</span></div>;
 	const parts = [];
@@ -351,185 +341,169 @@ export function A2uiUpdateView({ callId, block, sessionId, t, quiet = false }) {
 	return <div className="dsha2ui-skeleton"><span>↺</span><span>{t("card.updated")}{parts.length > 0 ? `（${parts.join("、")}）` : ""}</span></div>;
 }
 
-export function A2uiToolView({ callId, block, sessionId, api, t }) {
+export function A2uiToolView(props) {
+	return <CardSurface key={JSON.stringify([props.sessionId, props.callId])} {...props} />;
+}
+
+function CardSurface({ callId, block, sessionId, api, t }) {
 	const settled = "kind" in block;
 	const isError = settled && block.isError === true;
 	const args = useMemo(() => parseArgs(block), [block]);
+	const updatesKey = `dsh-a2ui:updates:${sessionId}:${callId}`;
+	const [updates, setUpdates] = useState(() => readUpdates(updatesKey));
+	useEffect(() => {
+		const key = JSON.stringify([sessionId, callId]);
+		const applyUpdate = (entry) => {
+			setUpdates((previous) => previous.some((item) => item.id === entry.id) ? previous : [...previous, entry]);
+		};
+		SURFACES.set(key, applyUpdate);
+		// The update row can mount first when opening a saved conversation.
+		readUpdates(updatesKey).forEach(applyUpdate);
+		return () => { if (SURFACES.get(key) === applyUpdate) SURFACES.delete(key); };
+	}, [callId, sessionId, updatesKey]);
+	const form = useMemo(() => updates.reduce(updateForm, describeForm(args?.components)), [args, updates]);
 
-	const submitMode = args !== null && args.submitMode === "multi" ? "multi" : "once";
-	const storageKey = `dsh-a2ui:submitted:${sessionId}:${callId}`;
+	if (args === null || isError) {
+		return (
+			<div className="dsha2ui-skeleton">
+				<span className={isError || settled ? "" : "dsha2ui-pulse"}>▤</span>
+				<span>{isError || settled ? t("card.invalid") : t("card.building")}</span>
+			</div>
+		);
+	}
+	return <CardStep key={form.step ?? ""}
+		{...{ callId, sessionId, api, t, args, form, updates }} />;
+}
+
+function CardStep({ callId, sessionId, api, t, args, form, updates }) {
+	const submitMode = args.submitMode === "multi" ? "multi" : "once";
+	const suffix = form.step === null ? "" : `:step:${form.step}`;
+	const storageKey = `dsh-a2ui:submitted:${sessionId}:${callId}${suffix}`;
+	const draftKey = `dsh-a2ui:draft:${sessionId}:${callId}${suffix}`;
 	// Cards with input components are forms (a submission locks them); cards
 	// without inputs are browse-style — their buttons are queries and stay live.
-	const hasInputs = args !== null && !isError && args.components.some(
-		(node) => node !== null && typeof node === "object" && ["MultipleChoice", "CheckBox", "TextField", "Select", "Rate", "Slider", "Upload", "Calendar", "RankList", "Signature", "EditableTable", "Wizard"].includes(node.component)
-	);
+	const hasInputs = form.inputs.length > 0;
 
 	const mirror = useCardMirror(storageKey);
-	const mirrorRef = useRef(mirror);
-	mirrorRef.current.animStorageKey = `dsh-a2ui:animplayed:${sessionId}:${callId}`;
-	const draftKey = `dsh-a2ui:draft:${sessionId}:${callId}`;
+	mirror.animStorageKey = `dsh-a2ui:animplayed:${sessionId}:${callId}`;
+	const appliedUpdates = useRef(updates.length);
 
 	// Restore a recorded submission synchronously so the inputs mount with the
 	// submitted values and (in "once" mode) already locked. With no record,
 	// an unsubmitted DRAFT (auto-saved as the user types) restores the values.
-	const restoreRef = useRef(null); // null = not checked yet; false = none; object = record
-	if (restoreRef.current === null && args !== null) {
-		const record = readSubmissionRecord(storageKey);
-		restoreRef.current = record ?? false;
-		if (record !== null) {
-			mirrorRef.current.seed(record.data !== null && typeof record.data === "object" ? record.data : args.dataModel);
-			if (record.lock === true) mirrorRef.current.lock();
-		} else {
-			const draft = readDraft(draftKey);
-			if (draft !== null) {
-				mirrorRef.current.seed(draft.data);
-				for (const [path, display] of Array.isArray(draft.displays) ? draft.displays : []) mirrorRef.current.displays.set(path, display);
-			}
+	const [record] = useState(() => readSubmissionRecord(storageKey));
+	if (!mirror.seeded) {
+		const draft = record === null ? readDraft(draftKey) : null;
+		const saved = record ?? draft;
+		if (args.dataModel != null || saved?.data != null || updates.length > 0) {
+			mirror.seed({
+				...args.dataModel,
+				...updatedData(updates),
+				...mirror.data,
+				...saved?.data,
+				...updatedData(updates.filter((entry) => entry.at > saved?.at))
+			});
 		}
+		for (const [path, display] of Array.isArray(draft?.displays) ? draft.displays : []) mirror.displays.set(path, display);
+		if (record?.lock === true) mirror.lock();
 	}
-	if (args !== null) mirrorRef.current.seed(args.dataModel);
 
 	// Save immediately: a turn can close and move this card to the tail in
 	// the same frame as an input, before a debounce timer would have fired.
 	useEffect(() => {
 		if (!hasInputs) return undefined;
-		mirrorRef.current.draftHook = () => {
+		mirror.draftHook = () => {
 			pingTodo();
 			try {
-				localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), data: mirrorRef.current.data, displays: [...mirrorRef.current.displays] }));
+				localStorage.setItem(draftKey, JSON.stringify({ at: Date.now(), data: mirror.data, displays: [...mirror.displays] }));
 			} catch { /* storage unavailable */ }
 		};
-		return () => {
-			mirrorRef.current.draftHook = undefined;
-		};
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [hasInputs, draftKey]);
+		return () => { mirror.draftHook = undefined; };
+	}, [hasInputs, draftKey, mirror]);
 
 	const surfaceId = callId;
-	const updatesKey = `dsh-a2ui:updates:${sessionId}:${callId}`;
-	const [extraCommands, setExtraCommands] = useState(() => readUpdates(updatesKey).flatMap((update) => updateCommands(callId, update)));
-	useEffect(() => {
-		const applyUpdate = (update) => {
-			// Keep the mirror in sync so submissions snapshot the updated values
-			// and inputs re-render with them (useExternalValue).
-			if (update.dataModel !== null && typeof update.dataModel === "object") {
-				for (const [key, value] of Object.entries(update.dataModel)) mirrorRef.current.set(`/${key}`, value);
-				mirrorRef.current.bumpExt();
-			}
-			setExtraCommands((prev) => [...prev, ...updateCommands(callId, update)]);
-		};
-		const key = JSON.stringify([sessionId, callId]);
-		SURFACES.set(key, applyUpdate);
-		// Delete only our own registration — StrictMode double-mounts would
-		// otherwise remove the newer mount's entry.
-		return () => { if (SURFACES.get(key) === applyUpdate) SURFACES.delete(key); };
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [callId, sessionId]);
 	const commands = useMemo(() => {
-		if (args === null) return [];
-		const queue = [
+		const data = { ...args.dataModel, ...mirror.data, ...updatedData(updates.slice(appliedUpdates.current)) };
+		return [
 			{ version: "v0.9", createSurface: { surfaceId } },
-			{ version: "v0.9", updateComponents: { surfaceId, components: args.components } }
+			{ version: "v0.9", updateComponents: { surfaceId, components: form.components } },
+			...Object.entries(data).map(([key, value]) => ({ version: "v0.9", updateDataModel: { surfaceId, path: `/${key}`, value } }))
 		];
-		if (args.dataModel !== null && typeof args.dataModel === "object") {
-			for (const [key, value] of Object.entries(args.dataModel)) {
-				queue.push({ version: "v0.9", updateDataModel: { surfaceId, path: `/${key}`, value } });
-			}
-		}
-		return [...queue, ...extraCommands];
-	}, [args, surfaceId, extraCommands]);
+	}, [args.dataModel, form, mirror, surfaceId, updates]);
+	useEffect(() => {
+		const patches = Object.entries(updatedData(updates.slice(appliedUpdates.current)));
+		appliedUpdates.current = updates.length;
+		for (const [key, value] of patches) mirror.set(`/${key}`, value);
+		if (patches.length > 0) mirror.bumpExt();
+	}, [mirror, updates]);
 
 	const sendState = useSyncExternalStore(mirror.subscribe, mirror.sendSnapshot);
 	const setSendState = mirror.setSendState;
-
-	// Surface a restored record in the footer once args have parsed.
-	const ready = args !== null;
 	useEffect(() => {
-		if (!ready) return;
-		let changed = false;
-		for (const update of readUpdates(updatesKey)) {
-			if (update !== null && typeof update === "object" && update.dataModel !== null && typeof update.dataModel === "object") {
-				for (const [key, value] of Object.entries(update.dataModel)) {
-					mirrorRef.current.set(`/${key}`, value);
-					changed = true;
-				}
-			}
-		}
-		if (changed) mirrorRef.current.bumpExt();
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [ready]);
-	useEffect(() => {
-		const record = restoreRef.current;
-		if (record !== null && record !== false) {
+		if (record !== null && mirror.sendSnapshot().kind === "idle") {
 			setSendState({ kind: "sent", name: record.text.split("\n")[0] + (record.text.includes("\n") ? " …" : ""), at: record.at });
 		}
-	}, [ready]);
+	}, [mirror, record, setSendState]);
 
 	// Cache-clear recovery: with no local record, reconstruct submitted-state
 	// from the session transcript (render calls + submission messages).
 	useEffect(() => {
-		if (!ready || !hasInputs || restoreRef.current !== false) return;
+		if (!hasInputs || record !== null) return;
 		let cancelled = false;
 		scanSession(api, sessionId).then((scan) => {
 			const hit = scan.submitted.get(callId);
-			if (cancelled || hit === undefined) return;
-			if (submitMode === "once") mirrorRef.current.lock();
+			if (cancelled || hit === undefined || hit.step !== form.step || mirror.sendSnapshot().kind !== "idle") return;
+			if (submitMode === "once") mirror.lock();
 			writeSubmissionRecord(storageKey, { text: hit.text, at: hit.at ?? Date.now(), lock: submitMode === "once" });
 			setSendState({ kind: "sent", name: hit.text.split("\n")[0] + (hit.text.includes("\n") ? " …" : ""), at: hit.at });
-			updateTodoStatus(callId, { kind: "done", at: hit.at });
 		});
 		return () => { cancelled = true; };
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [ready]);
+	}, [api, callId, form.step, hasInputs, mirror, record, sessionId, setSendState, storageKey, submitMode]);
 
 	// Register on the 表单待办 drawer: forms carry fill state; browse cards
 	// register too (kind "browse") so the 全部 tab can locate every card.
 	const wrapRef = useRef(null);
 	useEffect(() => {
-		if (!ready || isError) return undefined;
-		const record = restoreRef.current;
 		return registerTodoCard({
 			sessionId,
 			callId,
 			api,
 			kind: hasInputs ? "form" : "browse",
 			title: typeof args.title === "string" && args.title !== "" ? args.title : t("card.title"),
-			fields: hasInputs ? computeFields(args.components) : [],
-			mirror: mirrorRef.current,
+			fields: computeFields(form.inputs),
+			mirror,
 			getNode: () => wrapRef.current,
-			t,
-			status: record !== false && record !== null ? { kind: "done", at: record.at } : { kind: "pending" }
+			t
 		});
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [ready, hasInputs, callId]);
+	}, [api, args.title, callId, form.inputs, hasInputs, mirror, sessionId, t]);
 
 	const [resubmitting, setResubmitting] = useState(false);
 	const handleAction = useCallback(async (payload) => {
-		if (mirrorRef.current.busySnapshot()) return;
+		if (mirror.disabledSnapshot()) return;
 		const meta = payload.context !== null && typeof payload.context === "object" ? payload.context : {};
 		const buttonLabel = typeof meta.__label === "string" && meta.__label !== "" ? meta.__label : "已提交";
 		const isSuggestion = typeof meta.__suggestion === "string" && meta.__suggestion !== "";
 		const shouldLock = isSuggestion ? false : submitMode === "multi" ? false : typeof meta.__submit === "boolean" ? meta.__submit : hasInputs;
-		const baseText = isSuggestion ? meta.__suggestion : buildSubmissionText(buttonLabel, payload.context, mirrorRef.current);
+		const baseText = isSuggestion ? meta.__suggestion : buildSubmissionText(buttonLabel, payload.context, mirror);
 		const text = !isSuggestion && resubmitting ? `（修正）${baseText}` : baseText;
-		if (!isSuggestion && hasInputs && meta.__submit !== false && mirrorRef.current.required.size > 0) {
+		if (!isSuggestion && hasInputs && meta.__submit !== false && mirror.required.size > 0) {
 			const missing = [];
 			const bad = [];
-			for (const [path, entry] of mirrorRef.current.required) {
-				if (!entry.test(mirrorRef.current.get(path))) {
+			for (const [path, entry] of mirror.required) {
+				if (!entry.test(mirror.get(path))) {
 					missing.push(entry.label);
 					bad.push(path);
 				}
 			}
 			if (missing.length > 0) {
-				mirrorRef.current.setInvalid(bad);
+				mirror.setInvalid(bad);
 				setSendState({ kind: "error", name: buttonLabel, message: `${t("card.required")}${missing.join("、")}` });
 				return;
 			}
-			mirrorRef.current.setInvalid([]);
+			mirror.setInvalid([]);
 		}
 		setSendState({ kind: "sending", name: buttonLabel });
-		mirrorRef.current.setBusy(true);
+		mirror.setBusy(true);
 		try {
 			let clientTimeZone;
 			try {
@@ -537,7 +511,7 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 			} catch {
 				clientTimeZone = undefined;
 			}
-			const images = isSuggestion ? [] : (mirrorRef.current.uploads ?? []).map((file) => ({ type: "image", mediaType: file.mediaType, data: file.data, ...file.name !== undefined ? { name: file.name } : {} }));
+			const images = isSuggestion ? [] : mirror.uploads.map((file) => ({ type: "image", mediaType: file.mediaType, data: file.data, ...file.name !== undefined ? { name: file.name } : {} }));
 			const response = await api?.sessions?.prompt?.({
 				sessionId,
 				mode: "queue",
@@ -549,30 +523,20 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 			if (!result.ok) throw new Error(result.error?.message ?? result.error?.code ?? "prompt rejected");
 			const at = Date.now();
 			if (!isSuggestion) {
-				writeSubmissionRecord(storageKey, { text, at, data: mirrorRef.current.data, lock: shouldLock });
+				writeSubmissionRecord(storageKey, { text, at, data: mirror.data, lock: shouldLock });
 				try { localStorage.removeItem(draftKey); } catch { /* storage unavailable */ }
 				invalidateScan(sessionId);
-				updateTodoStatus(callId, { kind: "done", at });
 			}
-			if (shouldLock) mirrorRef.current.lock();
+			if (shouldLock) mirror.lock();
 			setResubmitting(false);
 			if (isSuggestion) setSendState({ kind: "idle" });
 			else setSendState({ kind: "sent", name: text.split("\n")[0] + (text.includes("\n") ? " …" : ""), at });
 		} catch (error) {
 			setSendState({ kind: "error", name: buttonLabel, message: String(error?.message ?? error) });
 		} finally {
-			mirrorRef.current.setBusy(false);
+			mirror.setBusy(false);
 		}
-	}, [api, sessionId, storageKey, draftKey, callId, submitMode, hasInputs, resubmitting, t]);
-
-	if (args === null || isError) {
-		return (
-			<div className="dsha2ui-skeleton">
-				<span className={isError || settled ? "" : "dsha2ui-pulse"}>▤</span>
-				<span>{isError || settled ? t("card.invalid") : t("card.building")}</span>
-			</div>
-		);
-	}
+	}, [api, sessionId, storageKey, draftKey, callId, submitMode, hasInputs, mirror, resubmitting, setSendState, t]);
 
 	return (
 		<div className="dsha2ui-wrap" data-tool="a2ui_render" ref={wrapRef}>
@@ -581,7 +545,7 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 				<span className="dsha2ui-head-title">{typeof args.title === "string" && args.title !== "" ? args.title : t("card.title")}</span>
 			</div>
 			<div className="dsha2ui-body">
-				<CardMirrorContext.Provider value={mirrorRef.current}>
+				<CardMirrorContext.Provider value={mirror}>
 					<XCardBox commands={commands} components={FULL_CATALOG} onAction={handleAction}>
 						<XCardSurface id={surfaceId} />
 					</XCardBox>
@@ -595,10 +559,9 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 					{sendState.kind === "sent" ? <span>✓ {rich(sendState.name)}{typeof sendState.at === "number" ? ` · ${formatTime(sendState.at)}` : ""}</span> : null}
 					{sendState.kind === "sent" && hasInputs ? (
 						<button type="button" className="dsha2ui-refill" onClick={() => {
-							mirrorRef.current.unlock();
+							mirror.unlock();
 							setResubmitting(true);
 							setSendState({ kind: "idle" });
-							updateTodoStatus(callId, { kind: "pending" });
 							try { localStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
 						}}>{t("card.refill")}</button>
 					) : null}

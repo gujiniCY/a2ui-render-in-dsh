@@ -42,7 +42,7 @@ const T = (key) => ({
 	"card.sending": "提交中…", "card.sent": "已提交", "card.error": "提交失败：",
 	"card.sessionUnavailable": "请打开卡片所在会话后重试。",
 	"card.refill": "重新填写", "card.updated": "已更新卡片", "card.required": "请先完成：",
-	"todo.title": "会话导航", "todo.handle": "待办", "todo.tab.tasks": "任务", "todo.sec.pending": "待提交任务", "todo.sec.done": "已提交任务", "todo.pending": "待填", "todo.done": "已交", "todo.filled": "已填", "todo.alldone": "已全部提交",
+	"todo.title": "会话导航", "todo.close": "关闭会话导航", "todo.handle": "待办", "todo.tab.tasks": "任务", "todo.sec.pending": "待提交任务", "todo.sec.done": "已提交任务", "todo.pending": "待填", "todo.done": "已交", "todo.filled": "已填", "todo.alldone": "已全部提交",
 	"todo.tab.pending": "待提交", "todo.tab.all": "全部", "todo.unfilled": "未填写", "todo.skip": "无需填写", "todo.restore": "恢复", "todo.skipped": "已标记无需填写", "todo.empty": "没有待提交的表单 🎉"
 }[key] ?? key);
 
@@ -370,7 +370,7 @@ const input = (el, value) => act(async () => {
 	];
 	assert(computeFields(comps).length === 3, "todo: counts answer fields, not display components");
 	const events = [
-		{ type: "tool/call", data: { callId: "c1", name: "a2ui_render", arguments: JSON.stringify({ components: [{ id: "root", component: "Column" }, { id: "f", component: "TextField", bind: "x" }, { id: "b", component: "Button", label: "提交问卷" }] }) } },
+		{ type: "tool/call", data: { callId: "c1", name: "a2ui_render", arguments: JSON.stringify({ components: [{ id: "root", component: "Column", children: ["f", "b"] }, { id: "f", component: "TextField", bind: "x" }, { id: "b", component: "Button", label: "提交问卷" }] }) } },
 		{ type: "user/message", time: 111, data: { source: { kind: "user" }, content: [{ type: "text", text: "随便聊聊" }] } },
 		{ type: "user/message", time: 222, data: { source: { kind: "user" }, content: [{ type: "text", text: "提交问卷：很满意" }] } }
 	];
@@ -386,9 +386,9 @@ const input = (el, value) => act(async () => {
 	assert(timeline.length === 2 && timeline[0].forms.length === 1 && timeline[1].forms.length === 0, "todo: timeline keeps questions, drops submission messages, attaches forms");
 	const failedEvents = [
 		{ type: "user/message", time: 1, data: { source: { kind: "user" }, content: [{ type: "text", text: "出题" }] } },
-		{ type: "tool/call", data: { callId: "bad1", name: "a2ui_render", arguments: JSON.stringify({ components: [{ id: "root", component: "Column" }, { id: "f", component: "TextField", bind: "x" }, { id: "b", component: "Button", label: "提交答案" }] }) } },
+		{ type: "tool/call", data: { callId: "bad1", name: "a2ui_render", arguments: JSON.stringify({ components: [{ id: "root", component: "Column", children: ["f", "b"] }, { id: "f", component: "TextField", bind: "x" }, { id: "b", component: "Button", label: "提交答案" }] }) } },
 		{ type: "tool/result", data: { callId: "bad1", isError: true } },
-		{ type: "tool/call", data: { callId: "good1", name: "a2ui_render", arguments: JSON.stringify({ components: [{ id: "root", component: "Column" }, { id: "f", component: "TextField", bind: "x" }, { id: "b", component: "Button", label: "提交答案" }] }) } },
+		{ type: "tool/call", data: { callId: "good1", name: "a2ui_render", arguments: JSON.stringify({ components: [{ id: "root", component: "Column", children: ["f", "b"] }, { id: "f", component: "TextField", bind: "x" }, { id: "b", component: "Button", label: "提交答案" }] }) } },
 		{ type: "user/message", time: 2, data: { source: { kind: "user" }, content: [{ type: "text", text: "提交答案：B" }] } }
 	];
 	const failedMatch = matchTranscript(failedEvents);
@@ -465,6 +465,17 @@ const input = (el, value) => act(async () => {
 	await act(async () => { formRowByText("表单2", "skipped").querySelector(".dsha2ui-todo-skip").click(); });
 	await new Promise((resolve) => setTimeout(resolve, 30));
 	assert(formRowByText("表单2", "partial") !== undefined, "todo: 恢复 brings it back");
+	const close = drawerHost.querySelector(".dsha2ui-todo-close");
+	assert(close.getAttribute("aria-label") === "关闭会话导航", "todo: the close button has a localized name");
+	await click(close);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert(drawerHost.dataset.open === "0" && document.activeElement === drawerHost.querySelector(".dsha2ui-todo-handle"), "todo: close button collapses the drawer and returns focus");
+	await click(drawerHost.querySelector(".dsha2ui-todo-handle"));
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert(document.activeElement === drawerHost.querySelector(".dsha2ui-todo-close"), "todo: opening focuses the close button");
+	document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	assert(drawerHost.dataset.open === "0", "todo: Escape closes the focused drawer");
 }
 
 // ---------- 19. cache-clear reconstruction from transcript ----------
@@ -704,6 +715,56 @@ const input = (el, value) => act(async () => {
 	await click(view.host.querySelector(".dsha2ui-btn"));
 	assert(api.prompts.length === 1 && api.prompts[0].sessionId === "legacy-session" && api.prompts[0].content[0].text === "继续", "legacy: submission falls back to the connection API");
 	await view.unmount();
+}
+
+// ---------- 27. new questions on an updated surface have their own state ----------
+{
+	const sessionId = "tutor-session";
+	const callId = "tutor-card";
+	const label = "提交这一步";
+	const firstField = { id: "answer", component: "TextField", bind: "first", label: "四项展开", required: true };
+	const args = { components: [
+		{ id: "root", component: "Column", children: ["hint", "answer", "send"] },
+		{ id: "hint", component: "Text", text: "第一步" },
+		firstField,
+		{ id: "send", component: "Button", label, action: { event: { name: "submit" } } }
+	] };
+	const nextStep = { surfaceId: callId, components: [
+		{ id: "hint", component: "Text", text: "第二步" },
+		{ ...firstField, bind: "sum", label: "算出总和" }
+	], dataModel: { sum: "" } };
+	const events = [{ type: "tool/call", data: { name: "a2ui_render", callId, arguments: JSON.stringify(args) } }];
+	const api = mkApi();
+	api.sessions.history = async () => ({ result: { value: { records: events.map((event) => ({ event })) } } });
+	const prompt = api.sessions.prompt;
+	api.sessions.prompt = (request) => {
+		events.push({ type: "user/message", time: Date.now(), data: { source: { kind: "user" }, content: request.content } });
+		return prompt(request);
+	};
+	const update = async (id, patch) => {
+		events.push({ type: "tool/call", data: { name: "a2ui_update", callId: id, arguments: JSON.stringify(patch) } });
+		return mount(React.createElement(A2uiUpdateView, { callId: id, block: block("a2ui_update", patch, id), sessionId, t: T }));
+	};
+	let card = await renderCard(args, { callId, sessionId, api });
+	const answer = () => card.host.querySelector(".dsha2ui-input");
+	const send = () => card.host.querySelector(".dsha2ui-btn");
+	await input(answer(), "1600、60、60、9");
+	await click(send());
+	const display = await update("tutor-display", { surfaceId: callId, components: [{ id: "hint", component: "Text", text: "展开正确" }] });
+	assert(answer().disabled && send().disabled && card.host.textContent.includes("展开正确"), "step updates: a display-only change preserves the lock");
+	const step = await update("tutor-next-step", nextStep);
+	assert(!answer().disabled && answer().value === "" && !send().disabled && !card.host.querySelector('[data-kind="sent"]'), "step updates: a new field on the same card is editable");
+	await card.unmount();
+	card = await renderCard(args, { callId, sessionId, api });
+	assert(!answer().disabled && answer().value === "", "step updates: the first answer does not relock the second step on replay");
+	await input(answer(), "1729");
+	await click(send());
+	assert(api.prompts.length === 2 && api.prompts[1].content[0].text === `${label}：1729`, "step updates: submit sends only the second answer to the conversation");
+	await card.unmount();
+	localStorage.removeItem("dsh-a2ui:submitted:tutor-session:tutor-card:step:tutor-next-step");
+	card = await renderCard(args, { callId, sessionId, api });
+	assert(answer().disabled && card.host.querySelector('[data-kind="sent"]')?.textContent.includes("1729"), "step updates: history restores the second step's submitted state");
+	await card.unmount(); await display.unmount(); await step.unmount();
 }
 
 console.log(`\nALL PASS (${passed} assertions)`);

@@ -4,6 +4,8 @@
 
 - Fix card submission on DSH `0.2.2-rc.5` by using the card's session binding. Use the current session event endpoint to restore submitted forms, with a fallback for older hosts.
 - Use DSH theme tokens for card surfaces, buttons, and keyboard focus.
+- Give a new question on an updated card its own submission and draft state. Presentation-only updates keep the current answer locked.
+- Keep the session navigator below the DSH Desktop title bar and support closing it with its button or Escape while focused.
 
 ## 0.2.0 (2026-08-31)
 
