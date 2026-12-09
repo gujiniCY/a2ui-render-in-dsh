@@ -1,6 +1,5 @@
 // The a2ui_render toolview: renders the tool call's A2UI payload as a live
-// interactive card, and turns a Button action into an ordinary user message
-// (`[a2ui:<event>] {json}`) sent back through session.prompt.
+// interactive card, and sends actions back as ordinary user messages.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Box as XCardBox, Card as XCardSurface } from "@ant-design/x-card";
 import { CATALOG, CardMirrorContext } from "./components.jsx";
@@ -506,6 +505,7 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 
 	const [resubmitting, setResubmitting] = useState(false);
 	const handleAction = useCallback(async (payload) => {
+		if (mirrorRef.current.busySnapshot()) return;
 		const meta = payload.context !== null && typeof payload.context === "object" ? payload.context : {};
 		const buttonLabel = typeof meta.__label === "string" && meta.__label !== "" ? meta.__label : "已提交";
 		const isSuggestion = typeof meta.__suggestion === "string" && meta.__suggestion !== "";
@@ -538,12 +538,14 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 				clientTimeZone = undefined;
 			}
 			const images = isSuggestion ? [] : (mirrorRef.current.uploads ?? []).map((file) => ({ type: "image", mediaType: file.mediaType, data: file.data, ...file.name !== undefined ? { name: file.name } : {} }));
-			const { result } = await api.sessions.prompt({
+			const response = await api?.sessions?.prompt?.({
 				sessionId,
 				mode: "queue",
 				content: [{ type: "text", text }, ...images],
 				...clientTimeZone !== undefined ? { clientTimeZone } : {}
 			});
+			const result = response?.result;
+			if (result === undefined) throw new Error(t("card.sessionUnavailable"));
 			if (!result.ok) throw new Error(result.error?.message ?? result.error?.code ?? "prompt rejected");
 			const at = Date.now();
 			if (!isSuggestion) {
@@ -588,7 +590,7 @@ export function A2uiToolView({ callId, block, sessionId, api, t }) {
 			{args.__streaming === true ? (
 				<div className="dsha2ui-foot"><span className="dsha2ui-pulse">{t("card.building")}</span></div>
 			) : sendState.kind !== "idle" ? (
-				<div className="dsha2ui-foot" data-kind={sendState.kind}>
+				<div className="dsha2ui-foot" data-kind={sendState.kind} role="status">
 					{sendState.kind === "sending" ? <span className="dsha2ui-pulse">{t("card.sending")}</span> : null}
 					{sendState.kind === "sent" ? <span>✓ {rich(sendState.name)}{typeof sendState.at === "number" ? ` · ${formatTime(sendState.at)}` : ""}</span> : null}
 					{sendState.kind === "sent" && hasInputs ? (

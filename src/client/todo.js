@@ -128,22 +128,20 @@ export function scanSession(api, sessionId) {
 	if (scans.has(sessionId)) return scans.get(sessionId);
 	const promise = (async () => {
 		try {
-			let events = null;
-			const viaApi = api?.sessions?.history;
-			if (typeof viaApi === "function") {
-				const { result } = await viaApi({ sessionId, maxMessages: 1000 });
-				events = result?.value?.events?.map((entry) => entry?.event ?? entry);
-			}
-			if (!Array.isArray(events)) {
+			const history = await api?.sessions?.history?.({ sessionId, maxMessages: 1000 });
+			const page = history?.result?.value;
+			let records = page?.records ?? page?.events;
+			if (history === undefined) {
 				const response = await fetch("/api/session.history", {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify({ type: "client-request", rpcId: "a2ui-todo-scan", method: "session.history", payload: { sessionId, maxMessages: 1000 } })
 				});
 				const body = await response.json();
-				events = body?.result?.value?.events?.map((entry) => entry?.event ?? entry);
+				records = body?.result?.value?.events;
 			}
-			const built = buildTimeline(events ?? []);
+			const events = Array.isArray(records) ? records.map((entry) => entry?.event ?? entry) : [];
+			const built = buildTimeline(events);
 			timelines.set(sessionId, built);
 			queueRender();
 			return built;

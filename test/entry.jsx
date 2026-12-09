@@ -40,6 +40,7 @@ function assert(cond, name) {
 const T = (key) => ({
 	"card.title": "交互卡片", "card.building": "生成中…", "card.invalid": "解析失败",
 	"card.sending": "提交中…", "card.sent": "已提交", "card.error": "提交失败：",
+	"card.sessionUnavailable": "请打开卡片所在会话后重试。",
 	"card.refill": "重新填写", "card.updated": "已更新卡片", "card.required": "请先完成：",
 	"todo.title": "会话导航", "todo.handle": "待办", "todo.tab.tasks": "任务", "todo.sec.pending": "待提交任务", "todo.sec.done": "已提交任务", "todo.pending": "待填", "todo.done": "已交", "todo.filled": "已填", "todo.alldone": "已全部提交",
 	"todo.tab.pending": "待提交", "todo.tab.all": "全部", "todo.unfilled": "未填写", "todo.skip": "无需填写", "todo.restore": "恢复", "todo.skipped": "已标记无需填写", "todo.empty": "没有待提交的表单 🎉"
@@ -613,6 +614,95 @@ const input = (el, value) => act(async () => {
 	await act(async () => { finish({ result: { ok: true, value: { accepted: true } } }); });
 	assert(view.host.querySelector(".dsha2ui-input").disabled && view.host.textContent.includes("在途提交") && view.host.querySelector(".dsha2ui-refill") !== null, "in-flight: original prompt completion locks the tail card");
 	assert(api.prompts.length === 1, "in-flight: handoff never sends a duplicate prompt");
+	await view.unmount();
+}
+
+// ---------- 24. DSH 0.2.2: card actions use the owning session binding ----------
+{
+	const registrations = new Map();
+	const prompts = [];
+	const session = {
+		async prompt(content, mode) {
+			prompts.push({ content, mode });
+			return { ok: true, value: { accepted: true } };
+		}
+	};
+	let retained = false;
+	applyClient({
+		effect: (fn) => fn(), locale: { register() {} },
+		get: (name) => name === "sessions" ? {
+			binding: (id) => id === "number-line-session" && retained ? { session } : undefined
+		} : undefined,
+		slots: { inject: (_name, fn) => fn(), register: (meta, View) => registrations.set(meta.id ?? meta.key, View) }
+	});
+	const title = "我看懂了，自己填答案";
+	const callId = "number-line-card";
+	const args = { components: [{ id: "root", component: "Button", label: title, action: { event: { name: "continue" } } }] };
+	const call = { ...block("a2ui_render", args, callId), kind: "tool-result", seq: 2, subCalls: [] };
+	const turn = { turn: 45, end: { seq: 6 } };
+	const tools = [{ root: call }];
+	const source = { getSnapshot: () => tools, subscribe: () => () => {} };
+	const props = { callId, block: call, sessionId: "number-line-session", turn, seq: 5, t: T };
+	const inline = await mount(React.createElement(registrations.get("a2ui_render"), props));
+	await click(inline.host.querySelector(".dsha2ui-btn"));
+	assert(prompts.length === 0 && inline.host.querySelector('[role="status"]').textContent.includes("卡片所在会话"), "current DSH: missing binding gives a retryable status");
+	retained = true;
+	await click(inline.host.querySelector(".dsha2ui-btn"));
+	assert(prompts.length === 1 && prompts[0].mode === "queue" && prompts[0].content[0].text === title, "current DSH: inline button sends its exact text through the owning session");
+	await inline.unmount();
+	const tail = await mount(React.createElement(registrations.get("a2ui-cards"), {
+		...props, useChat: (select) => select({ nodes: { turnDataSource: () => source } })
+	}));
+	await click(tail.host.querySelector(".dsha2ui-btn"));
+	assert(prompts.length === 2 && tail.host.querySelector('[data-kind="sent"]') !== null, "current DSH: the completed-turn card uses the same submission path");
+	await tail.unmount();
+}
+
+// ---------- 25. DSH 0.2.2: the session events response restores submissions ----------
+{
+	let requested;
+	const registrations = new Map();
+	const args = { components: [
+		{ id: "root", component: "Column", children: ["f", "b"] },
+		{ id: "f", component: "TextField", bind: "answer", label: "作答" },
+		{ id: "b", component: "Button", label: "提交中点", action: { event: { name: "send" } } }
+	] };
+	const events = [
+		{ type: "tool/call", data: { name: "a2ui_render", callId: "restore-card", arguments: JSON.stringify(args) } },
+		{ type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: "提交中点：-2" }] } }
+	];
+	applyClient({
+		effect: (fn) => fn(), locale: { register() {} },
+		get: (name) => name === "remote.session" ? { async events(addressed) {
+			requested = addressed;
+			return { ok: true, value: { records: events.map((event) => ({ type: "event", event })) } };
+		} } : undefined,
+		slots: { inject: (_name, fn) => fn(), register: (meta, View) => registrations.set(meta.id ?? meta.key, View) }
+	});
+	const view = await mount(React.createElement(registrations.get("a2ui_render"), {
+		callId: "restore-card", block: block("a2ui_render", args, "restore-card"), sessionId: "restore-session", t: T
+	}));
+	assert(requested?.address.kind === "session" && requested.address.sessionId === "restore-session", "current DSH: history uses the session events address");
+	assert(view.host.querySelector(".dsha2ui-input").disabled && view.host.querySelector('[data-kind="sent"]')?.textContent.includes("-2"), "current DSH: submitted card is restored from event records");
+	await view.unmount();
+}
+
+// ---------- 26. Earlier DSH versions still use the connection API ----------
+{
+	const registrations = new Map();
+	const api = mkApi();
+	applyClient({
+		effect: (fn) => fn(), locale: { register() {} },
+		get: (name) => name === "connection" ? { api } : undefined,
+		slots: { inject: (_name, fn) => fn(), register: (meta, View) => registrations.set(meta.id ?? meta.key, View) }
+	});
+	const args = { components: [{ id: "root", component: "Button", label: "继续", action: { event: { name: "continue" } } }] };
+	const callId = "legacy-card";
+	const view = await mount(React.createElement(registrations.get("a2ui_render"), {
+		callId, block: block("a2ui_render", args, callId), sessionId: "legacy-session", t: T
+	}));
+	await click(view.host.querySelector(".dsha2ui-btn"));
+	assert(api.prompts.length === 1 && api.prompts[0].sessionId === "legacy-session" && api.prompts[0].content[0].text === "继续", "legacy: submission falls back to the connection API");
 	await view.unmount();
 }
 

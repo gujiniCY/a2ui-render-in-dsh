@@ -2,7 +2,7 @@
 import { build } from "esbuild";
 import { writeFile, mkdir, readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -31,7 +31,7 @@ const result = await build({
 			api.onLoad({ filter: /katex(\.min)?\.css$/ }, () => ({ contents: "/* css stubbed in tests */", loader: "js" }));
 			// The built host must load from lib/ itself (it requires ../package.json
 			// relative to its own location) — keep it external at an absolute path.
-			api.onResolve({ filter: /\.\.\/lib\/index\.js$/ }, () => ({ path: path.join(root, "lib/index.js"), external: true }));
+			api.onResolve({ filter: /\.\.\/lib\/index\.js$/ }, () => ({ path: pathToFileURL(path.join(root, "lib/index.js")).href, external: true }));
 		}
 	}],
 	logLevel: "warning"

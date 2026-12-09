@@ -223,6 +223,7 @@ dsh plugin --profile web remove a2ui-render-in-dsh
 | dsh web 启动报找不到入口 / 插件未加载 | 克隆后没有构建，`lib/` 不存在 | `npm run build` 后重启 |
 | 改了代码但界面没变化 | bundle 在 dsh 启动时按内容哈希缓存 | 重新构建后**重启 dsh web** |
 | 卡片显示为普通工具行而非交互卡片 | 客户端 bundle 未加载 | 用上面第②步确认下发；浏览器控制台看 `/plugins/a2ui-render-in-dsh/` 请求是否 200 |
+| DSH `0.2.2-rc.5` 能渲染卡片，点击提交时报 `reading 'sessions'` | 旧客户端 bundle 依赖 `connection.api` | 构建并加载更新后的 bundle，重启 DSH |
 | 工具报 `unknown component` 错误 | 模型未查目录就猜组件名 | 属自纠错设计：错误信息会引导模型调 `a2ui_catalog` 后重试，无需人工干预 |
 | 模型不渲染卡片、只回文本 | 自适应判断认为文本更合适 | 提示词里点明「用交互卡片」即可稳定触发 |
 

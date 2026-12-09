@@ -224,6 +224,7 @@ dsh plugin --profile web remove a2ui-render-in-dsh
 | dsh web fails to boot / plugin missing | not built after cloning, `lib/` absent | `npm run build`, restart |
 | Code changed but UI unchanged | bundles are content-hashed at dsh boot | rebuild, then **restart dsh web** |
 | Cards render as generic tool rows | client bundle not loaded | run verify step 2; check `/plugins/a2ui-render-in-dsh/` requests in the browser console |
+| Card renders but submitting fails with `reading 'sessions'` on DSH `0.2.2-rc.5` | older client bundle expects `connection.api` | build and load the updated bundle, then restart DSH |
 | Tool errors with `unknown component` | the model guessed without reading the catalog | self-correcting by design: the error tells the model to call `a2ui_catalog` and retry |
 | Model answers in text, no card | the adaptive contract judged prose better | say "with an interactive card" in the prompt to trigger reliably |
 
